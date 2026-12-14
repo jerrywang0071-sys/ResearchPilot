@@ -1,4 +1,4 @@
-# 09 安装复现与持续检查
+# 09 安装与本地验证
 
 ## 固定依赖
 
@@ -41,7 +41,3 @@ npm --prefix web run build
 $env:RP_HOME = Join-Path $work 'app-data'
 & $py -m researchpilot.api
 ~~~
-
-## CI 边界
-
-[检查工作流](../../.github/workflows/check.yml) 在推送、拉取请求或手工触发时并行运行两个 Windows 作业。Python 作业安装项目及 dev 依赖，检查依赖、在检出目录外引导 SDK 和 API，并运行默认 pytest。前端作业运行 npm ci、测试、生产构建。默认测试可使用本机回环服务，不需要外部模型密钥、外网测试站点或 Docker。

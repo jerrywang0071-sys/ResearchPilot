@@ -2,7 +2,7 @@
 
 ## 范围与接口
 
-按项目介绍 Q7，在 `researchpilot.models.adapters` 提供 `HTTPProvider(protocol, base_url, model, api_key="", *, on_delta=None, max_tokens=1024, timeout_s=60, capabilities=ModelCapabilities(), transport=None)`。协议由调用方明确选择，`openai` 和 `anthropic` 是本次工程选型。由 httpx 负责异步 HTTP，协议转换独立于核心循环。SDK 可显式传入 `httpx.MockTransport` 离线验收。服务地址不含 /v1，允许 HTTPS 或本机回环 HTTP。无密钥时省略鉴权头，不读取本地密钥，不跟随跳转，不自动切换供应商或重试。
+`researchpilot.models.adapters` 提供 `HTTPProvider(protocol, base_url, model, api_key="", *, on_delta=None, max_tokens=1024, timeout_s=60, capabilities=ModelCapabilities(), transport=None)`。协议由调用方明确选择，`openai` 和 `anthropic` 是本次工程选型。由 httpx 负责异步 HTTP，协议转换独立于核心循环。SDK 可显式传入 `httpx.MockTransport` 离线验收。服务地址不含 /v1，允许 HTTPS 或本机回环 HTTP。无密钥时省略鉴权头，不读取本地密钥，不跟随跳转，不自动切换供应商或重试。
 
 `await provider.complete(messages, tools)` 返回 `ModelResponse`。请求支持文本、函数工具和按 ID 配对的结果。传入同步回调 `on_delta(str)` 时通过 SSE 增量推送文本，工具参数必须收齐并校验后才能返回。回调看到的部分内容不代表调用成功。`finish_reason` 只对正常返回提供 `stop` 或 `tool_calls`。截断、拒绝、畸形响应、网络失败均抛 `ModelProviderError`，异常不回显原文。外部取消继续传播。
 
