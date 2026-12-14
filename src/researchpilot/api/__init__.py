@@ -1,0 +1,1 @@
+"""Loopback-only web application."""
