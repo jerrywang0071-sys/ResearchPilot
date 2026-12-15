@@ -5,7 +5,6 @@ from typing import Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
-from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
@@ -13,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from researchpilot.api import local_projects
 from researchpilot.api.cloud import CLOUD
 from researchpilot.api.boundary import protect
+from researchpilot.api.mutations import ApiRoute, LocalResponse
 from researchpilot.api.service import Service
 from researchpilot.execution.files import WorkspaceFiles
 from researchpilot.models.effort import is_external, options, provider_for
@@ -51,7 +51,7 @@ class Toggle(Data):
 
 
 class Decision(Data):
-    id: str
+    id: str = Field(min_length=1, max_length=64)
     allow: bool
 
 
@@ -83,8 +83,10 @@ def create_app(home: Path, *, dist=None, **config):
         await asyncio.gather(*tasks, return_exceptions=True)
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-    token = protect(app)
-    router = APIRouter(prefix="/api")
+    token = protect(app, service.audit)
+    router = APIRouter(
+        prefix="/api", route_class=ApiRoute, default_response_class=LocalResponse
+    )
     local_projects.mount(router, service)
     service.cloud.mount(router)
 
@@ -103,7 +105,7 @@ def create_app(home: Path, *, dist=None, **config):
             return JSONResponse({"detail": "请检查模型 ID 和 API 密钥格式。"}, 422)
         if request.url.path.startswith("/api/projects/"):
             return JSONResponse({"detail": "请检查项目参数、文件名及大小。"}, 422)
-        return await request_validation_exception_handler(request, exc)
+        return JSONResponse({"detail": "请检查请求参数、类型及长度。"}, 422)
 
     @app.exception_handler(ValueError)
     async def invalid(request, exc):
@@ -112,6 +114,17 @@ def create_app(home: Path, *, dist=None, **config):
     @app.exception_handler(PermissionError)
     async def denied(request, exc):
         return JSONResponse({"detail": "当前模式未授权该操作"}, 403)
+
+    @app.exception_handler(Exception)
+    async def internal_error(request, exc):
+        headers = {"Cache-Control": "no-store"}
+        if row := getattr(request.state, "audit", None):
+            headers["X-Request-ID"] = row["request_id"]
+            if not getattr(request.state, "audit_written", False):
+                headers["X-Audit-Status"] = "unavailable"
+        return JSONResponse(
+            {"detail": "处理请求时发生内部错误。"}, 500, headers=headers
+        )
 
     @router.get("/bootstrap")
     async def bootstrap():
@@ -241,8 +254,8 @@ def create_app(home: Path, *, dist=None, **config):
 
     @router.post("/memory")
     async def memory_toggle(toggle: Toggle):
-        service.memory.enabled = toggle.enabled
         service.set_option("memory", toggle.enabled)
+        service.memory.enabled = toggle.enabled
         return toggle
 
     def check_session(pid, sid):
@@ -301,6 +314,7 @@ def create_app(home: Path, *, dist=None, **config):
             service.set_option("eval", result)
             return result
 
+    service.audit.routes = router.routes
     app.include_router(router)
     if dist:
         app.mount("/", StaticFiles(directory=dist, html=True))

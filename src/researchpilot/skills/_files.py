@@ -41,6 +41,10 @@ def metadata(data: bytes) -> tuple[dict, int]:
     return dict(name=name, description=desc.strip(), version=version), match.end()
 
 
+def _stamp(info: os.stat_result) -> list[int]:
+    return [info.st_ino, info.st_size, info.st_mtime_ns]
+
+
 def discover(folder: Path, scope: str):
     try:
         directory(folder)
@@ -59,22 +63,23 @@ def discover(folder: Path, scope: str):
                 continue
             meta, _ = metadata(read(path, 4096, prefix=True))
             if meta["name"] == name:
-                stamp = [info.st_ino, info.st_size, info.st_mtime_ns]
                 yield (
                     dict(**meta, id=f"{scope}:{name}", scope=scope, source="file"),
                     path,
-                    stamp,
+                    _stamp(info),
                 )
         except (OSError, ValueError, RecursionError, yaml.YAMLError):
             continue
 
 
-def load(path: Path) -> tuple[str, str]:
-    raw = read(path, 32768)
+def load(path: Path, stamp: list[int]) -> tuple[str, str]:
     try:
-        _, start = metadata(raw[:4096])
+        raw = read(path, 32768)
+        meta, start = metadata(raw[:4096])
+        if _stamp(plain(path)) != stamp or meta["name"] != path.parent.name:
+            raise ValueError("Skill changed since discovery")
         body = raw[start:].decode("utf-8").strip()
-    except (RecursionError, yaml.YAMLError) as exc:
+    except (OSError, RecursionError, yaml.YAMLError) as exc:
         raise ValueError("Invalid skill") from exc
     if not body:
         raise ValueError("Empty skill")

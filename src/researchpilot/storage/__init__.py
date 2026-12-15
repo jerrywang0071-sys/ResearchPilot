@@ -30,25 +30,42 @@ class Store:
             yield db
 
     def put(self, collection: str, key: str, value: dict) -> None:
-        if not isinstance(value, dict):
-            raise TypeError("Expected a JSON object")
-        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
+        self.put_many(collection, {key: value})
+
+    def put_many(self, collection: str, items: dict[str, dict]) -> None:
+        """Commit related settings together or leave the previous values intact."""
+        rows = []
+        for key, value in items.items():
+            if not isinstance(value, dict):
+                raise TypeError("Expected a JSON object")
+            rows.append(
+                (
+                    collection,
+                    key,
+                    json.dumps(value, ensure_ascii=False, allow_nan=False),
+                )
+            )
         with self.connection() as db:
-            db.execute("""
+            db.executemany(
+                """
                 INSERT INTO records(collection, key, value) VALUES (?, ?, ?)
                 ON CONFLICT(collection, key) DO UPDATE SET value=excluded.value
-            """, (collection, key, encoded))
+            """,
+                rows,
+            )
 
     def get(self, collection: str, key: str) -> dict | None:
         with self.connection() as db:
             row = db.execute(
-                "SELECT value FROM records WHERE collection=? AND key=?", (collection, key)
+                "SELECT value FROM records WHERE collection=? AND key=?",
+                (collection, key),
             ).fetchone()
             return json.loads(row[0]) if row else None
 
     def all(self, collection: str) -> list[dict]:
         with self.connection() as db:
             rows = db.execute(
-                "SELECT value FROM records WHERE collection=? ORDER BY seq", (collection,)
+                "SELECT value FROM records WHERE collection=? ORDER BY seq",
+                (collection,),
             )
             return [json.loads(value) for (value,) in rows]

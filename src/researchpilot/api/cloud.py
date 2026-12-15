@@ -30,6 +30,8 @@ def safe_model_id(value: str, secret: str) -> bool:
         and re.fullmatch(MODEL_ID, value) is not None
         and (not secret or secret not in value)
         and not value.startswith(("sk-", "AIza"))
+        # Match ModelSettings even when more letters follow a pasted key.
+        and not re.search(r"[a-f0-9]{32}\.[a-z0-9]{16}", value, re.I)
         and redact(value) == value
     )
 
@@ -92,6 +94,14 @@ class CloudModels:
             return "limits/" + key + "/" + identity(self.custom[key])
         return "limits/" + key
 
+    def check_revision(self, name, revision):
+        # Legacy custom clients may omit the revision. Never ignore a supplied
+        # one, even if the endpoint is now local and has no revision.
+        if revision is None and name not in CLOUD:
+            return
+        if revision != self.revisions.get(name):
+            raise HTTPException(409, "模型配置已变更，请刷新后重新选择。")
+
     def limits(self, key, model):
         if key not in self.custom:
             return recommendations(key, model)
@@ -109,7 +119,7 @@ class CloudModels:
             if key in self.custom or self.valid_model(k)
         }
 
-    def save_limits(self, key, model, data):
+    def limit_changes(self, key, model, data):
         store = self.storage_key(key)
         saved = self.service.option(store, {})
         overrides = dict(saved.get(model, {}))
@@ -128,8 +138,8 @@ class CloudModels:
         elif model in saved:
             del saved[model]
         else:
-            return
-        self.service.set_option(store, saved)
+            return {}
+        return {store: {"value": saved}}
 
     def apply_limits(self, key, profile):
         model = profile["model"]
@@ -248,8 +258,9 @@ class CloudModels:
             secret = self.credentials(name, data)
             if not self.valid_model(data.model, secret):
                 raise HTTPException(422, "请将密钥填入 API 密钥一栏。")
-            self.save_limits(name, data.model, data)
-            self.service.set_option("model/" + name, data.model)
+            changes = self.limit_changes(name, data.model, data)
+            changes["model/" + name] = {"value": data.model}
+            self.service.store.put_many("config", changes)
             if data.api_key and data.api_key.get_secret_value().strip():
                 self.current[name] = secret
             self.refresh(name)
@@ -261,14 +272,12 @@ class CloudModels:
                 name not in self.service.models and name not in self.custom
             ):
                 raise HTTPException(404, "未找到已连接的模型。")
-            if (name in CLOUD or data.model_revision is not None) and (
-                data.model_revision != self.revisions[name]
-            ):
-                raise HTTPException(409, "此模型已变更，请刷新后重新选择。")
+            self.check_revision(name, data.model_revision)
             profile = (
                 self.custom[name] if name in self.custom else self.service.models[name]
             )
-            self.save_limits(name, profile["model"], data)
+            if changes := self.limit_changes(name, profile["model"], data):
+                self.service.store.put_many("config", changes)
             if name in CLOUD:
                 self.refresh(name)
             else:

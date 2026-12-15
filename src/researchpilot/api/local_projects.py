@@ -8,8 +8,8 @@ import subprocess
 import sys
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
 
 from researchpilot.execution.files import MAX_BYTES, check_name
 from researchpilot.projects import visible_name
@@ -147,7 +147,7 @@ def _check_location(root: Path) -> None:
         raise HTTPException(403, "请使用独立项目目录，不能打开系统或程序数据目录。")
 
 
-def _identity(root: Path) -> str:
+def directory_id(root: Path) -> str:
     # directory() checks every ancestor with lstat, including Windows junctions.
     info = directory(root)
     with os.scandir(root):
@@ -160,7 +160,7 @@ def project_root(project: dict) -> Path:
     try:
         if project.get("local"):
             _check_location(root)
-        identity = _identity(root)
+        identity = directory_id(root)
         if project.get("root_id", identity) != identity:
             raise OSError("Local directory replaced")
     except (HTTPException, OSError, ValueError):
@@ -175,7 +175,7 @@ def attach(service, path: str | Path) -> dict:
     root = Path(path)
     _check_location(root)
     try:
-        identity = _identity(root)
+        identity = directory_id(root)
         root = root.resolve(strict=True)
         _check_location(root)
         home = service.home.resolve(strict=True)
@@ -237,7 +237,7 @@ def _copy(service, data: _Copy) -> dict:
     try:
         directory(root.parent)
         root.mkdir(mode=0o700)
-        identity = _identity(root)
+        identity = directory_id(root)
         for filename, content in files.items():
             with (root / filename).open("xb") as dest:
                 dest.write(content)
@@ -272,18 +272,6 @@ def mount(router: APIRouter, service):
             return await asyncio.to_thread(attach, service, data.path)
 
     @router.post("/projects/files")
-    async def copy(request: Request):
-        # Cap the encoded body as well as decoded files. Never echo uploaded
-        # source text in a framework validation response.
-        raw = bytearray()
-        async for chunk in request.stream():
-            if len(raw) + len(chunk) > 20 * MAX_BYTES:
-                raise HTTPException(413, "请求体过大，请分批导入。")
-            raw.extend(chunk)
-        try:
-            data = _Copy.model_validate_json(raw)
-        except ValidationError:
-            raise HTTPException(
-                422, "请提供项目名称和 1 到 32 个 UTF-8 文本文件。"
-            ) from None
+    async def copy(data: _Copy):
+        # ApiRoute caps the encoded body. _copy checks the decoded files.
         return await asyncio.to_thread(_copy, service, data)

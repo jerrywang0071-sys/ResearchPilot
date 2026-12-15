@@ -129,7 +129,7 @@ class Skills:
         if action not in {"enable", "disable"}:
             raise ValueError("Unsupported skill action")
         if action == "enable" and path:
-            _, state["digest"] = _files.load(path)
+            _, state["digest"] = _files.load(path, stamp)
         state.update(enabled=action == "enable", stamp=stamp)
         self.store.put(self._collection, id, state)
         return dict(meta, enabled=state["enabled"])
@@ -187,10 +187,16 @@ class Skills:
             )
 
     def select(self, goal: str, ids: list[str]) -> list[dict]:
+        if (
+            not isinstance(ids, list)
+            or any(not isinstance(key, str) or not key.strip() for key in ids)
+            or len(set(ids)) != len(ids)
+        ):
+            raise ValueError("Expected a list of distinct skill IDs")
         selected = []
         catalog = list(self._catalog())
         learned = any(m["id"] == _LEARNED and m["enabled"] for m, *_ in catalog)
-        for meta, path, _, state in catalog:
+        for meta, path, stamp, state in catalog:
             if not meta["enabled"]:
                 continue
             if ids:
@@ -205,7 +211,7 @@ class Skills:
             ):
                 continue
             if path:
-                text, digest = _files.load(path)
+                text, digest = _files.load(path, stamp)
                 if digest != state.get("digest"):
                     continue
                 selected.append(dict(meta, text=text))
@@ -216,11 +222,11 @@ class Skills:
         return selected
 
     def _approved_folder(self, id):
-        meta, path, _, state = self._find(id)
+        meta, path, stamp, state = self._find(id)
         if (
             not meta["enabled"]
             or not path
-            or _files.load(path)[1] != state.get("digest")
+            or _files.load(path, stamp)[1] != state.get("digest")
         ):
             raise ValueError("Skill not approved")
         return path.parent

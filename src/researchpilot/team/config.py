@@ -68,7 +68,7 @@ def prepare(service, request):
     if (
         not request.team
         or request.model != "offline"
-        or request.model_revision
+        or request.model_revision is not None
         or request.reasoning_effort
         or request.skills
     ):
@@ -99,7 +99,7 @@ def prepare(service, request):
         key = selection.model
         if demo:
             if (
-                selection.model_revision
+                selection.model_revision is not None
                 or selection.reasoning_effort
                 or selection.specialty
             ):
@@ -108,15 +108,7 @@ def prepare(service, request):
         else:
             if key not in service.models:
                 raise HTTPException(422, "该成员没有可用配置，请在模型设置中连接服务。")
-            if (
-                key in CLOUD
-                or (
-                    key in service.cloud.custom and selection.model_revision is not None
-                )
-            ) and selection.model_revision != service.cloud.revisions[key]:
-                raise HTTPException(
-                    409, "团队成员的模型或密钥已更新，请刷新连接后重新确认。"
-                )
+            service.cloud.check_revision(key, selection.model_revision)
             profile = service.models[key]
             if identity(profile) in unique:
                 raise HTTPException(

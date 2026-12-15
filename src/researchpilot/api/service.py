@@ -11,12 +11,14 @@ from fastapi import HTTPException
 
 from researchpilot.context import redact
 from researchpilot.api import local_projects
+from researchpilot.api.audit import AuditLog
 from researchpilot.api.cloud import CLOUD, CloudModels
 from researchpilot.memory import Memory
 from researchpilot.models.adapters import HTTPProvider
 from researchpilot.models.effort import options
 from researchpilot.plugins import Manifest, Plugins
 from researchpilot.projects import scan
+from researchpilot.projects._files import directory
 from researchpilot.skills import Skills
 from researchpilot.storage import Store
 from researchpilot.team.config import continuation_goal, interrupt, prepare
@@ -61,6 +63,7 @@ class Service:
         plugin_options=None,
     ):
         self.home = home.absolute()
+        self.audit = AuditLog(self.home)
         self.store = Store(home / "pilot.sqlite3")
         self.memory = Memory(self.store, enabled=self.option("memory", True))
         self.jobs = {}
@@ -86,6 +89,7 @@ class Service:
                     answer="上次运行中断。请先核对项目现状与未确认操作。",
                 )
                 self.store.put("runs", old["id"], old)
+                self.audit.finished(old)
 
     def option(self, key, default):
         return (self.store.get("config", key) or {"value": default})["value"]
@@ -146,9 +150,20 @@ class Service:
     def create_project(self, name, root=None):
         if root is None:
             root = self.home / "projects" / uuid4().hex
-            root.mkdir(parents=True)
-            (root / "sales.csv").write_text(SAMPLE, encoding="utf-8")
-        return self.create("projects", name=name, root=str(root))
+            try:
+                root.parent.mkdir(mode=0o700, exist_ok=True)
+                directory(root.parent)
+                root.mkdir(mode=0o700)
+                identity = local_projects.directory_id(root)
+                with (root / "sales.csv").open("x", encoding="utf-8") as output:
+                    output.write(SAMPLE)
+            except OSError:
+                raise HTTPException(
+                    409, "无法创建项目，请检查数据目录及磁盘空间。"
+                ) from None
+        else:
+            identity = local_projects.directory_id(root)
+        return self.create("projects", name=name, root=str(root), root_id=identity)
 
     def root(self, pid):
         return local_projects.project_root(self.require("projects", pid))
@@ -212,16 +227,11 @@ class Service:
             if request.model in CLOUD:
                 raise HTTPException(422, "请先在「模型设置」配置此服务的 API 密钥。")
             raise HTTPException(422, "未知模型")
-        if (
-            request.model in CLOUD
-            or (
-                request.model in self.cloud.custom
-                and request.model_revision is not None
-            )
-        ) and (request.model_revision != self.cloud.revisions[request.model]):
-            raise HTTPException(409, "云端模型或密钥已变更，请刷新连接并重新确认模型。")
+        self.cloud.check_revision(request.model, request.model_revision)
         if request.permission == "full_access" and not request.confirm_host:
             raise HTTPException(403, "宿主机执行需要本轮明确授权")
+        if request.permission != "full_access" and request.confirm_host:
+            raise HTTPException(403, "当前权限不接受宿主机执行授权。")
         if request.reasoning_effort is not None and (
             request.reasoning_effort
             not in options(self.models.get(request.model, {})).levels
@@ -230,6 +240,11 @@ class Service:
                 422, "当前模型不支持该推理强度，请重新选择或使用默认值。"
             )
         collaboration = prepare(self, request)
+        if request.skills:
+            try:
+                self.skills(pid).select(request.goal, request.skills)
+            except (OSError, ValueError):
+                raise HTTPException(422, "指定技能不可用，请刷新后重新选择。") from None
         prior = self.history(sid)
         if request.mode == "team" and not collaboration["demo"]:
             original = continuation_goal(request.goal, prior)
@@ -312,6 +327,8 @@ class Service:
                     verified=False,
                 )
                 save()
+
+            self.audit.finished(run)
 
         task.add_done_callback(done)
         return {"id": rid}
